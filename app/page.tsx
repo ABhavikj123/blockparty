@@ -267,9 +267,9 @@ export default function Home() {
     claimTile(tile.id);
   };
 
-  const updateUserMetadata = async (partial: Partial<UserProfile>) => {
+  const updateUserColor = async (color: string) => {
     if (!user) return;
-    const nextUser = { ...user, ...partial };
+    const nextUser = { ...user, color };
     setUser(nextUser);
     await supabaseClient.auth.updateUser({
       data: { username: nextUser.name, color: nextUser.color },
@@ -355,14 +355,7 @@ export default function Home() {
                     Your handle
                   </p>
                   {user ? (
-                    <input
-                      className="mt-1 w-48 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-white outline-none focus:border-cyan-400"
-                      value={user.name}
-                      onChange={(event) =>
-                        updateUserMetadata({ name: event.target.value })
-                      }
-                      placeholder="Choose a name"
-                    />
+                    <p className="mt-2 text-sm text-white">{user.name}</p>
                   ) : (
                     <p className="mt-2 text-sm text-slate-400">
                       Sign in to claim blocks.
@@ -387,7 +380,7 @@ export default function Home() {
                 <button
                   key={color}
                   type="button"
-                  onClick={() => updateUserMetadata({ color })}
+                  onClick={() => updateUserColor(color)}
                   className={`h-8 w-8 rounded-full border transition ${
                     user?.color === color
                       ? "border-white shadow-[0_0_0_3px_rgba(255,255,255,0.2)]"
