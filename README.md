@@ -1,36 +1,56 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Blockparty
 
-## Getting Started
+Small realtime grid game. Click a tile to claim it and everyone sees it update.
 
-First, run the development server:
+## How it works
+- The board is a fixed 50x50 grid stored in Supabase Postgres.
+- Each tile has an owner id, name, color, and `updated_at`.
+- When someone clicks a tile, the app calls a server API that tries to claim it.
+- The API only updates a tile if it is still unclaimed. If two people click at once, only the first one wins.
+- Redis is used as a short‑lived cache for the full grid to reduce database reads.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Real‑time updates
+- The client subscribes to Supabase Realtime on the `tiles` table.
+- Every successful claim writes to Postgres, and Supabase pushes an update to all connected clients.
+- If realtime drops, the app falls back to a short polling loop so the board stays fresh.
+
+## Trade‑offs
+- I used Supabase Realtime instead of a custom WebSocket server so this can run on Vercel. It keeps deployment simple but you are tied to Supabase’s realtime limits.
+- The fallback polling is set to 1s. It keeps the UI responsive if realtime is flaky, but it adds extra database reads (mitigated by Redis caching).
+- User accounts are basic (username + password) and stored in Supabase Auth. It’s simple but not a full profile system.
+- The board auto‑resets after 24 hours of inactivity using a server check, not a scheduled job. It’s easy to run but only triggers when someone hits the API.
+
+## Setup
+1. `npm install`
+2. Create a Supabase project.
+3. Run this SQL in Supabase:
+
+```sql
+create table if not exists public.tiles (
+  id integer primary key,
+  owner_id text,
+  owner_name text,
+  owner_color text,
+  updated_at timestamptz default now()
+);
+
+alter table public.tiles replica identity full;
+
+alter table public.tiles enable row level security;
+
+create policy "tiles read" on public.tiles
+for select
+using (true);
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+4. Add env vars in `.env`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+REDIS_URL=
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+5. `npm run dev`
