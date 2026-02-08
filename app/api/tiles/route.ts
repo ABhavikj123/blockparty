@@ -3,6 +3,11 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { GRID_SIZE, TILE_COUNT } from "@/lib/grid";
 import type { Tile } from "@/lib/types";
 import { getRedisClientOptional } from "@/redis/client";
+import {
+  readTilesCache,
+  writeTilesCache,
+  invalidateTilesCache,
+} from "@/lib/tiles-cache";
 
 export const runtime = "nodejs";
 
@@ -32,9 +37,6 @@ const seedTiles = async () => {
 };
 
 const RESET_WINDOW_MS = 24 * 60 * 60 * 1000;
-const REDIS_TILES_KEY = "tiles:cache:v1";
-const REDIS_TILES_TTL_SECONDS = 2;
-
 const resetIfStale = async () => {
   const supabase = supabaseServer();
   const { data: latest, error: latestError } = await supabase
@@ -81,14 +83,9 @@ export async function GET() {
   const redis = await getRedisClientOptional();
 
   if (redis) {
-    const cached = await redis.get(REDIS_TILES_KEY);
+    const cached = await readTilesCache<{ gridSize: number; tiles: Tile[] }>(redis);
     if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        return NextResponse.json(parsed);
-      } catch {
-        await redis.del(REDIS_TILES_KEY);
-      }
+      return NextResponse.json(cached);
     }
   }
 
@@ -103,6 +100,9 @@ export async function GET() {
   if (!count || count < TILE_COUNT) {
     try {
       await seedTiles();
+      if (redis) {
+        await invalidateTilesCache(redis);
+      }
     } catch (error) {
       return NextResponse.json(
         { error: (error as Error).message },
@@ -113,6 +113,9 @@ export async function GET() {
 
   try {
     await resetIfStale();
+    if (redis) {
+      await invalidateTilesCache(redis);
+    }
   } catch (error) {
     return NextResponse.json(
       { error: (error as Error).message },
@@ -135,11 +138,7 @@ export async function GET() {
   };
 
   if (redis) {
-    await redis.setEx(
-      REDIS_TILES_KEY,
-      REDIS_TILES_TTL_SECONDS,
-      JSON.stringify(payload)
-    );
+    await writeTilesCache(redis, payload);
   }
 
   return NextResponse.json(payload);

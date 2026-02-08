@@ -29,8 +29,8 @@ export default function Home() {
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [gridSize, setGridSize] = useState(GRID_SIZE);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
+  const [outage, setOutage] = useState(false);
+  const [syncing, setSyncing] = useState(false);
 
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authMode, setAuthMode] = useState<"sign-in" | "sign-up">("sign-up");
@@ -40,8 +40,12 @@ export default function Home() {
   const [authLoading, setAuthLoading] = useState(false);
   const [pendingTiles, setPendingTiles] = useState<Set<number>>(new Set());
   const [peekedTileId, setPeekedTileId] = useState<number | null>(null);
+  const [realtimeStatus, setRealtimeStatus] = useState<string>("unknown");
+  const [isHidden, setIsHidden] = useState(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollingInFlightRef = useRef(false);
+  const failureCountRef = useRef(0);
+  const lastActivityRef = useRef(Date.now());
 
   const hydrateUser = useCallback(async () => {
     const {
@@ -83,8 +87,13 @@ export default function Home() {
         const data = await response.json();
         setTiles(data.tiles ?? []);
         setGridSize(data.gridSize ?? GRID_SIZE);
-      } catch (err) {
-        setError((err as Error).message);
+        failureCountRef.current = 0;
+        setOutage(false);
+      } catch {
+        failureCountRef.current += 1;
+        if (failureCountRef.current >= 2) {
+          setOutage(true);
+        }
       } finally {
         setLoading(false);
       }
@@ -101,29 +110,57 @@ export default function Home() {
       }
       return next;
     });
+    lastActivityRef.current = Date.now();
   }, []);
 
   const fetchTiles = useCallback(async () => {
     if (pollingInFlightRef.current) return;
     pollingInFlightRef.current = true;
+    setSyncing(true);
     try {
       const response = await fetch("/api/tiles", { cache: "no-store" });
-      if (!response.ok) return;
+      if (!response.ok) {
+        throw new Error("sync failed");
+      }
       const data = await response.json();
       if (data.tiles) {
         setTiles(data.tiles);
       }
+      failureCountRef.current = 0;
+      setOutage(false);
     } catch {
-      // silent fallback polling
+      failureCountRef.current += 1;
+      if (failureCountRef.current >= 3) {
+        setOutage(true);
+      }
     } finally {
       pollingInFlightRef.current = false;
+      setSyncing(false);
     }
   }, []);
 
+  const getPollInterval = useCallback(() => {
+    const now = Date.now();
+    const recentlyActive = now - lastActivityRef.current < 10000;
+
+    if (isHidden) {
+      return 8000;
+    }
+
+    if (realtimeStatus === "SUBSCRIBED") {
+      return recentlyActive ? 2000 : 5000;
+    }
+
+    return 1000;
+  }, [isHidden, realtimeStatus]);
+
   const startPolling = useCallback(() => {
-    if (pollingRef.current) return;
-    pollingRef.current = setInterval(fetchTiles, 1000);
-  }, [fetchTiles]);
+    const interval = getPollInterval();
+    if (pollingRef.current) {
+      clearInterval(pollingRef.current);
+    }
+    pollingRef.current = setInterval(fetchTiles, interval);
+  }, [fetchTiles, getPollInterval]);
 
   const stopPolling = useCallback(() => {
     if (pollingRef.current) {
@@ -144,11 +181,8 @@ export default function Home() {
         }
       )
       .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          stopPolling();
-        } else {
-          startPolling();
-        }
+        setRealtimeStatus(status);
+        startPolling();
       });
 
     return () => {
@@ -157,6 +191,26 @@ export default function Home() {
     };
   }, [applyTileUpdate, startPolling, stopPolling]);
 
+  useEffect(() => {
+    startPolling();
+  }, [startPolling]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      fetchTiles();
+    };
+    const onVisibility = () => {
+      setIsHidden(document.visibilityState === "hidden");
+      startPolling();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fetchTiles, startPolling]);
+
   const claimedCount = useMemo(
     () => tiles.filter((tile) => tile.owner_id).length,
     [tiles]
@@ -164,12 +218,11 @@ export default function Home() {
 
   const claimTile = async (tileId: number) => {
     if (!user) {
-      setStatus("Please sign in to claim a block.");
       return;
     }
     if (pendingTiles.has(tileId)) return;
     setPendingTiles((prev) => new Set(prev).add(tileId));
-    setStatus(null);
+    lastActivityRef.current = Date.now();
     try {
       const response = await fetch("/api/tiles/claim", {
         method: "POST",
@@ -183,13 +236,12 @@ export default function Home() {
       });
 
       if (response.status === 409) {
-        setStatus("Already claimed. Try another block.");
+        fetchTiles();
         return;
       }
 
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        throw new Error(data.error || "Claim failed. Try again.");
+        throw new Error("Claim failed. Try again.");
       }
 
       const data = await response.json();
@@ -197,7 +249,6 @@ export default function Home() {
         applyTileUpdate(data.tile);
       }
     } catch (err) {
-      setStatus((err as Error).message);
     } finally {
       setPendingTiles((prev) => {
         const next = new Set(prev);
@@ -423,14 +474,9 @@ export default function Home() {
         )}
 
         <section className="grid gap-4">
-          {status && (
-            <div className="rounded-2xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
-              {status}
-            </div>
-          )}
-          {error && (
+          {outage && (
             <div className="rounded-2xl border border-rose-400/40 bg-rose-400/10 px-4 py-3 text-sm text-rose-200">
-              {error}
+              We’re having trouble syncing right now. Retrying in the background.
             </div>
           )}
           <div className="rounded-[32px] border border-white/10 bg-white/5 p-4 backdrop-blur">
@@ -488,9 +534,21 @@ export default function Home() {
               </div>
             )}
           </div>
-          <p className="text-xs uppercase tracking-[0.3em] text-slate-400">
-            Live updates powered by Supabase Realtime
-          </p>
+          <div className="flex items-center gap-3 text-xs uppercase tracking-[0.3em] text-slate-400">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                syncing || realtimeStatus !== "SUBSCRIBED"
+                  ? "bg-amber-300"
+                  : "bg-emerald-300"
+              }`}
+            />
+            <span>
+              {syncing || realtimeStatus !== "SUBSCRIBED"
+                ? "Syncing"
+                : "Live"}
+            </span>
+            <span className="text-slate-500">Supabase Realtime</span>
+          </div>
         </section>
       </div>
     </div>

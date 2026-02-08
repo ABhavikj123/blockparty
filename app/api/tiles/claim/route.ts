@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { supabaseServer } from "@/lib/supabase/server";
 import { getRedisClientOptional } from "@/redis/client";
+import { updateTileInCache } from "@/lib/tiles-cache";
 
 export const runtime = "nodejs";
 
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
       .eq("id", tileId)
       .is("owner_id", null)
       .select("id, owner_id, owner_name, owner_color, updated_at")
-      .single();
+      .maybeSingle();
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -59,18 +60,7 @@ export async function POST(request: Request) {
     }
 
     if (redis) {
-      try {
-        const cached = await redis.get("tiles:cache:v1");
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed?.tiles && Array.isArray(parsed.tiles)) {
-            parsed.tiles[data.id] = data;
-            await redis.setEx("tiles:cache:v1", 2, JSON.stringify(parsed));
-          }
-        }
-      } catch {
-        await redis.del("tiles:cache:v1");
-      }
+      await updateTileInCache(redis, data);
     }
 
     return NextResponse.json({ tile: data });
